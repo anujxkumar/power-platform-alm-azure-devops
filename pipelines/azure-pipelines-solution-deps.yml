@@ -1,0 +1,236 @@
+trigger: none
+
+parameters:
+- name: solutions
+  displayName: 'Solutions, in deployment order'
+  type: object
+  default:
+  - AppSet
+- name: packageType
+  displayName: 'Package type'
+  type: string
+  default: 'Unmanaged'
+  values:
+  - Unmanaged
+  - Managed
+- name: applyChanges
+  displayName: 'Create and fill the _Deps solutions in the source (otherwise dry run)'
+  type: boolean
+  default: true
+- name: generateSettings
+  displayName: 'Create settings templates for connection references and variables'
+  type: boolean
+  default: false
+- name: useSettingsFiles
+  displayName: 'Import with settings files from the repo settings folder'
+  type: boolean
+  default: false
+- name: sourceConnection
+  type: string
+  default: 'spn-pp-deploy'
+- name: sourceUrl
+  type: string
+  default: 'https://contoso-dev.crm.dynamics.com/'
+- name: targetConnection
+  type: string
+  default: 'contoso-test'
+- name: targetUrl
+  type: string
+  default: 'https://contoso-test.crm.dynamics.com'
+
+variables:
+  solutionList: ${{ join(',', parameters.solutions) }}
+
+stages:
+- stage: Package
+  jobs:
+  - job: Build
+    pool:
+      vmImage: 'windows-latest'
+    steps:
+    - checkout: self
+
+    - task: PowerPlatformToolInstaller@2
+      displayName: 'Install Power Platform tools'
+      inputs:
+        DefaultVersion: true
+        AddToolsToPath: true
+
+    - task: PowerPlatformWhoAmI@2
+      displayName: 'Confirm source environment'
+      inputs:
+        authenticationType: 'PowerPlatformSPN'
+        PowerPlatformSPN: '${{ parameters.sourceConnection }}'
+
+    - task: PowerPlatformSetConnectionVariables@2
+      name: src
+      displayName: 'Read source connection'
+      inputs:
+        authenticationType: 'PowerPlatformSPN'
+        PowerPlatformSPN: '${{ parameters.sourceConnection }}'
+
+    - ${{ each s in parameters.solutions }}:
+      - task: PowerShell@2
+        displayName: 'Find and package dependencies: ${{ s }}'
+        env:
+          TENANT_ID: $(src.BuildTools.TenantId)
+          APP_ID: $(src.BuildTools.ApplicationId)
+          APP_SECRET: $(src.BuildTools.ClientSecret)
+        inputs:
+          targetType: 'filePath'
+          filePath: '$(Build.SourcesDirectory)/scripts/deps.ps1'
+          arguments: '-Mode Package -EnvUrl "${{ parameters.sourceUrl }}" -Solution "${{ s }}" -DepsName "${{ s }}_Deps" -KnownSolutions "$(solutionList)" -Apply "${{ parameters.applyChanges }}"'
+
+      - task: PowerPlatformExportSolution@2
+        displayName: 'Export ${{ s }} (unmanaged, for Checker)'
+        inputs:
+          authenticationType: 'PowerPlatformSPN'
+          PowerPlatformSPN: '${{ parameters.sourceConnection }}'
+          SolutionName: '${{ s }}'
+          SolutionOutputFile: '$(Build.ArtifactStagingDirectory)/${{ s }}_unmanaged.zip'
+          Managed: false
+
+      - task: PowerPlatformExportSolution@2
+        displayName: 'Export ${{ s }} (${{ parameters.packageType }})'
+        inputs:
+          authenticationType: 'PowerPlatformSPN'
+          PowerPlatformSPN: '${{ parameters.sourceConnection }}'
+          SolutionName: '${{ s }}'
+          SolutionOutputFile: '$(Build.ArtifactStagingDirectory)/${{ s }}.zip'
+          Managed: ${{ eq(parameters.packageType, 'Managed') }}
+
+      - task: PowerPlatformExportSolution@2
+        displayName: 'Export ${{ s }}_Deps (${{ parameters.packageType }})'
+        condition: eq(variables['hasDeps_${{ s }}'], 'true')
+        inputs:
+          authenticationType: 'PowerPlatformSPN'
+          PowerPlatformSPN: '${{ parameters.sourceConnection }}'
+          SolutionName: '${{ s }}_Deps'
+          SolutionOutputFile: '$(Build.ArtifactStagingDirectory)/${{ s }}_deps.zip'
+          Managed: ${{ eq(parameters.packageType, 'Managed') }}
+
+      - task: PowerPlatformChecker@2
+        displayName: 'Solution Checker: ${{ s }}'
+        continueOnError: true
+        inputs:
+          authenticationType: 'PowerPlatformSPN'
+          PowerPlatformSPN: '${{ parameters.targetConnection }}'
+          FilesToAnalyze: '$(Build.ArtifactStagingDirectory)/${{ s }}_unmanaged.zip'
+          RuleSet: 'Solution Checker'
+          ErrorLevel: 'HighIssueCount'
+          ErrorThreshold: '0'
+
+    - ${{ if eq(parameters.generateSettings, true) }}:
+      - task: PowerShell@2
+        displayName: 'Generate settings templates'
+        inputs:
+          targetType: 'inline'
+          script: |
+            $out = "$(Build.ArtifactStagingDirectory)\settings"
+            New-Item -ItemType Directory -Force -Path $out | Out-Null
+            Get-ChildItem "$(Build.ArtifactStagingDirectory)" -Filter *.zip | Where-Object { $_.Name -notlike '*_unmanaged.zip' } | ForEach-Object {
+              $name = [IO.Path]::GetFileNameWithoutExtension($_.Name)
+              pac solution create-settings --solution-zip $_.FullName --settings-file "$out\$name.json"
+            }
+
+    - publish: '$(Build.ArtifactStagingDirectory)'
+      artifact: packages
+      condition: succeededOrFailed()
+
+- stage: Deploy
+  dependsOn: Package
+  jobs:
+  - deployment: Import
+    environment: 'contoso-test'
+    pool:
+      vmImage: 'windows-latest'
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - checkout: self
+
+          - task: PowerPlatformToolInstaller@2
+            displayName: 'Install Power Platform tools'
+
+          - task: PowerPlatformSetConnectionVariables@2
+            name: tgt
+            displayName: 'Read target connection'
+            inputs:
+              authenticationType: 'PowerPlatformSPN'
+              PowerPlatformSPN: '${{ parameters.targetConnection }}'
+
+          - ${{ each s in parameters.solutions }}:
+            - task: PowerShell@2
+              displayName: 'Look for dependency package: ${{ s }}'
+              inputs:
+                targetType: 'inline'
+                script: |
+                  if (Test-Path "$(Pipeline.Workspace)/packages/${{ s }}_deps.zip") { Write-Host "##vso[task.setvariable variable=hasDeps_${{ s }}]true" }
+
+            - task: PowerShell@2
+              displayName: 'Check ${{ s }}_Deps against target'
+              condition: eq(variables['hasDeps_${{ s }}'], 'true')
+              env:
+                TENANT_ID: $(tgt.BuildTools.TenantId)
+                APP_ID: $(tgt.BuildTools.ApplicationId)
+                APP_SECRET: $(tgt.BuildTools.ClientSecret)
+              inputs:
+                targetType: 'filePath'
+                filePath: '$(Build.SourcesDirectory)/scripts/deps.ps1'
+                arguments: '-Mode Check -EnvUrl "${{ parameters.targetUrl }}" -ZipPath "$(Pipeline.Workspace)/packages/${{ s }}_deps.zip" -Tag "${{ s }}_deps"'
+
+            - task: PowerPlatformImportSolution@2
+              displayName: 'Import ${{ s }}_Deps'
+              condition: and(eq(variables['hasDeps_${{ s }}'], 'true'), ne(variables['checkFailed_${{ s }}_deps'], 'true'))
+              continueOnError: true
+              inputs:
+                authenticationType: 'PowerPlatformSPN'
+                PowerPlatformSPN: '${{ parameters.targetConnection }}'
+                SolutionInputFile: '$(Pipeline.Workspace)/packages/${{ s }}_deps.zip'
+                ${{ if eq(parameters.useSettingsFiles, true) }}:
+                  UseDeploymentSettingsFile: true
+                  DeploymentSettingsFile: '$(Build.SourcesDirectory)/settings/${{ s }}_deps.json'
+
+            - task: PowerShell@2
+              displayName: 'Check ${{ s }} against target'
+              env:
+                TENANT_ID: $(tgt.BuildTools.TenantId)
+                APP_ID: $(tgt.BuildTools.ApplicationId)
+                APP_SECRET: $(tgt.BuildTools.ClientSecret)
+              inputs:
+                targetType: 'filePath'
+                filePath: '$(Build.SourcesDirectory)/scripts/deps.ps1'
+                arguments: '-Mode Check -EnvUrl "${{ parameters.targetUrl }}" -ZipPath "$(Pipeline.Workspace)/packages/${{ s }}.zip" -Tag "${{ s }}"'
+
+            - task: PowerPlatformImportSolution@2
+              displayName: 'Import ${{ s }}'
+              condition: ne(variables['checkFailed_${{ s }}'], 'true')
+              continueOnError: true
+              inputs:
+                authenticationType: 'PowerPlatformSPN'
+                PowerPlatformSPN: '${{ parameters.targetConnection }}'
+                SolutionInputFile: '$(Pipeline.Workspace)/packages/${{ s }}.zip'
+                ${{ if eq(parameters.useSettingsFiles, true) }}:
+                  UseDeploymentSettingsFile: true
+                  DeploymentSettingsFile: '$(Build.SourcesDirectory)/settings/${{ s }}.json'
+
+          - ${{ if eq(parameters.packageType, 'Unmanaged') }}:
+            - task: PowerPlatformPublishCustomizations@2
+              displayName: 'Publish customizations'
+              continueOnError: true
+              inputs:
+                authenticationType: 'PowerPlatformSPN'
+                PowerPlatformSPN: '${{ parameters.targetConnection }}'
+
+          - task: PowerShell@2
+            displayName: 'Summary: what was skipped'
+            condition: always()
+            inputs:
+              targetType: 'inline'
+              script: |
+                $skipped = @(Get-ChildItem Env: | Where-Object { $_.Name -like 'CHECKFAILED_*' -and $_.Value -eq 'true' })
+                if ($skipped.Count -gt 0) {
+                  Write-Host '##[warning]Skipped because the target is missing required components:'
+                  $skipped | ForEach-Object { Write-Host ("  " + ($_.Name -replace '^CHECKFAILED_', '')) }
+                } else { Write-Host 'Nothing was skipped.' }
