@@ -3,6 +3,16 @@
 > **Use this when:** makers build in a Dev environment and solutions must move to Test and Prod through **Azure DevOps** with capture → build → deploy, approvals on Prod, environment variables and connections set automatically, and dependent solutions handled before import.
 > **Platforms:** Azure DevOps (Repos + Pipelines), Power Platform Build Tools, Power Platform service connections (service principal), Dataverse · **Effort:** ~1 day for the first project (service principals, connections), ~10 min per new project afterwards · **Risk:** Medium (deploys to Prod)
 
+**At a glance**
+
+```mermaid
+flowchart LR
+  DEV["Dev environment<br/>makers"] --> EX["Export solution<br/>to repo"]
+  EX --> B["Build pipeline<br/>managed solution"]
+  B --> T["Test environment"]
+  T -- "approval" --> P["Prod environment"]
+```
+
 ## Contents
 - [Repository files](#repository-files)
 - [1. Overview & scope](#1-overview--scope)
