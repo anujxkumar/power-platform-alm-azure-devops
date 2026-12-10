@@ -3,6 +3,13 @@
 > **Use this when:** makers build in a Dev environment and solutions must move to Test and Prod through **Azure DevOps** with capture → build → deploy, approvals on Prod, environment variables and connections set automatically, and dependent solutions handled before import.
 > **Platforms:** Azure DevOps (Repos + Pipelines), Power Platform Build Tools, Power Platform service connections (service principal), Dataverse · **Effort:** ~1 day for the first project (service principals, connections), ~10 min per new project afterwards · **Risk:** Medium (deploys to Prod)
 
+> [!NOTE]
+> **In plain words:** Apps are built in a test area and then need to move safely to live use. This guide automates that journey with Azure DevOps: save the app's latest version, package it, check it and deploy it to Test and then Production with an approval step, filling in each environment's settings automatically.
+>
+> **Who it helps:** Teams building Power Apps and flows who want safe, repeatable releases.  
+> **What you end up with:** One-click, approved releases from Dev to Test to Prod.  
+> **Real-world size:** About a day for the first project, then about 10 minutes for each new one.
+
 **At a glance**
 
 ```mermaid
