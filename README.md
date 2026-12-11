@@ -206,6 +206,15 @@ Redeploy the **previous build's** managed artifact (keep at least the last few b
 
 ---
 
+## Symptoms and error messages this guide helps with
+
+If you searched for one of these, you're in the right place:
+
+- **Power Platform ALM with Azure DevOps pipelines**: Export, build and import stages.
+- **Solution import fails with missing dependencies**: Dependency checks.
+- **Connection references and environment variables in deployment pipelines**: Deployment settings files.
+- **Power Platform Build Tools service connection setup**: Service principal setup.
+
 ## References
 **Power Platform ALM**
 - [Overview of ALM with Microsoft Power Platform](https://learn.microsoft.com/power-platform/alm/overview-alm)
